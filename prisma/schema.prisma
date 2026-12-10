@@ -1,0 +1,257 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ==========================================
+// ENUMS
+// ==========================================
+
+enum Channel {
+  WEBSITE
+  SHOPEE_MY
+  LAZADA_MY
+}
+
+enum PackType {
+  DAILY_PACK
+  DATA_PACK
+}
+
+enum OrderStatus {
+  PENDING
+  PROCESSING
+  PARTIALLY_FULFILLED
+  FULFILLED
+  FAILED
+  CANCELLED
+}
+
+enum EsimUnitStatus {
+  PENDING_ORDER
+  ORDERED
+  DELIVERED
+  FAILED
+  REVOKED
+}
+
+enum RefundReason {
+  PRE_ACTIVATION
+  POST_ACTIVATION
+  PARTIAL_CANCELLATION
+  FULFILLMENT_FAILED
+}
+
+enum RefundStatus {
+  PENDING_PROVIDER_CREDIT
+  COMPLETED
+}
+
+// ==========================================
+// 1. GLOBAL PRICING CONFIG
+// ==========================================
+
+model SystemConfig {
+  id            String   @id @default("default")
+  usdToMyrRate  Decimal  @default(4.0000) @db.Decimal(10, 4)
+  defaultMarkup Decimal  @default(1.5000) @db.Decimal(10, 4)
+  updatedAt     DateTime @updatedAt
+}
+
+// ==========================================
+// 2. CATALOGUE & CHANNEL LISTINGS
+// ==========================================
+
+model ProviderProduct {
+  id                  String   @id @default(cuid())
+  providerProductCode String   @unique // provider-products.json: productCode
+  name                String           // provider-products.json: productName
+  countryCode         String           // Normalized key: "CN", "SG", "TH", "VN", "HK&MO"
+  countryName         String
+  countryCodes        String[]         // Raw countryCodeList e.g. ["HK", "MO"]
+  packType            PackType         // DAILY_PACK | DATA_PACK
+  dataAllowanceMb     Int?             // null when isUnlimited = true
+  dataLabel           String           // "1GB", "2GB", "3GB", "Unlimited", "50GB", etc.
+  isUnlimited         Boolean  @default(false)
+  validityDays        Int              // provider-products.json: usagePeriod
+  netPriceUsd         Decimal  @db.Decimal(12, 4) // provider-products.json: netPrice
+  isActive            Boolean  @default(true)
+  dropReason          String?
+  createdAt           DateTime @default(now())
+  updatedAt           DateTime @updatedAt
+
+  variations ListingVariation[]
+  orderItems OrderItem[]
+
+  @@index([countryCode, packType])
+}
+
+model ChannelListing {
+  id                String   @id @default(cuid())
+  channel           Channel
+  externalListingId String?  // Shopee item_id / Lazada item_id
+  title             String
+  countryCode       String
+  packType          PackType
+  tier1Name         String   // e.g., "Data" or "Days"
+  tier2Name         String?  // e.g., "Days" or "Data"
+  minPriceMyr       Decimal  @db.Decimal(12, 2)
+  maxPriceMyr       Decimal  @db.Decimal(12, 2)
+  priceRatio        Decimal  @db.Decimal(10, 4) // maxPriceMyr / minPriceMyr (Shopee <= 7.0)
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
+
+  variations ListingVariation[]
+
+  @@unique([channel, externalListingId])
+  @@index([channel, countryCode, packType])
+}
+
+model ListingVariation {
+  id                String    @id @default(cuid())
+  listingId         String
+  providerProductId String
+  channel           Channel
+  externalSkuId     String?   // Shopee model_id / Lazada SkuId
+  tier1Value        String    // e.g., "1GB" or "Unlimited"
+  tier2Value        String    @default("") // Empty string if 1-tier listing (avoids Postgres NULL uniqueness gap)
+  overridePriceMyr  Decimal?  @db.Decimal(12, 2) // null => use calculated default
+  effectivePriceMyr Decimal   @db.Decimal(12, 2) // Active selling price
+  lastPushedAt      DateTime?
+  createdAt         DateTime  @default(now())
+  updatedAt         DateTime  @updatedAt
+
+  listing         ChannelListing  @relation(fields: [listingId], references: [id], onDelete: Cascade)
+  providerProduct ProviderProduct @relation(fields: [providerProductId], references: [id], onDelete: Restrict)
+  orderItems      OrderItem[]
+
+  @@unique([channel, providerProductId])
+  @@unique([listingId, tier1Value, tier2Value])
+  @@index([channel, externalSkuId])
+}
+
+// ==========================================
+// 3. ORDERS & UNIT-LEVEL FULFILLMENT
+// ==========================================
+
+model Order {
+  id                  String      @id @default(cuid())
+  channel             Channel
+  externalOrderId     String      // Website ref / Shopee ordersn / Lazada order_id
+  buyerName           String?
+  buyerEmail          String?
+  status              OrderStatus @default(PENDING)
+  fxRateSnapshot      Decimal     @db.Decimal(10, 4) // Locked USD -> MYR rate at purchase
+  grossAmountMyr      Decimal     @db.Decimal(12, 2)
+  channelFeeMyr       Decimal     @default(0.00) @db.Decimal(12, 2)
+  netChannelPayoutMyr Decimal     @db.Decimal(12, 2) // Escrow / Finance / Website net
+  payoutSource        String      // "SHOPEE_ESCROW" | "LAZADA_FINANCE" | "WEBSITE_NET"
+  createdAt           DateTime    @default(now())
+  updatedAt           DateTime    @updatedAt
+
+  items   OrderItem[]
+  refunds Refund[]
+
+  @@unique([channel, externalOrderId]) // Order-level idempotency guardrail
+  @@index([createdAt, channel])
+}
+
+model OrderItem {
+  id                 String   @id @default(cuid())
+  orderId            String
+  listingVariationId String
+  providerProductId  String
+  quantity           Int
+  unitPriceMyr       Decimal  @db.Decimal(12, 2) // Selling price snapshot
+  unitCostUsd        Decimal  @db.Decimal(12, 4) // Provider netPrice snapshot
+  createdAt          DateTime @default(now())
+
+  order            Order            @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  listingVariation ListingVariation @relation(fields: [listingVariationId], references: [id], onDelete: Restrict)
+  providerProduct  ProviderProduct  @relation(fields: [providerProductId], references: [id], onDelete: Restrict)
+  esimUnits        EsimUnit[]
+
+  @@index([orderId])
+}
+
+model EsimUnit {
+  id                   String         @id @default(cuid())
+  orderItemId          String
+  unitIndex            Int            // 1..quantity
+  idempotencyKey       String         @unique // UUID v4 (<= 64 chars) sent to provider order/create
+  channelOrderNo       String         @unique // Unique per-unit reference sent to provider
+  providerOrderNo      String?        @unique // Provider's data.orderInfo.orderNo
+  status               EsimUnitStatus @default(PENDING_ORDER)
+  iccid                String?        // Populated on eventType = 1
+  lpaString            String?        // Provider qrCode / LPA string (redacted when REVOKED)
+  qrCodeUrl            String?
+  latestActivationTime DateTime?      // From eventType = 1
+  profileState         String?        // From eventType = 4 (e.g., INSTALLED, ENABLED)
+  installedAt          DateTime?      // From eventType = 4 (installTime)
+  providerOrderStatus  String?        // From eventType = 5 (e.g., INUSE, USED)
+  costUsd              Decimal        @db.Decimal(12, 4)
+  deliveredAt          DateTime?
+  revokedAt            DateTime?      // Non-null blocks buyer display & re-delivery
+  failureReason        String?
+  createdAt            DateTime       @default(now())
+  updatedAt            DateTime       @updatedAt
+
+  orderItem  OrderItem   @relation(fields: [orderItemId], references: [id], onDelete: Cascade)
+  refundUnit RefundUnit?
+
+  @@unique([orderItemId, unitIndex])
+  @@index([status])
+  @@index([iccid])
+}
+
+// ==========================================
+// 4. REFUNDS & WEBHOOK AUDIT LOG
+// ==========================================
+
+model Refund {
+  id                String       @id @default(cuid())
+  orderId           String
+  externalRefundId  String?      // Shopee / Lazada return_sn or refund ID
+  reason            RefundReason
+  status            RefundStatus @default(PENDING_PROVIDER_CREDIT)
+  buyerRefundMyr    Decimal      @db.Decimal(12, 2)
+  providerCreditUsd Decimal      @default(0.0000) @db.Decimal(12, 4)
+  providerCreditMyr Decimal      @default(0.00) @db.Decimal(12, 2)
+  fxRateUsed        Decimal      @db.Decimal(10, 4) // Mirrors Order.fxRateSnapshot
+  adminNotes        String?
+  createdAt         DateTime     @default(now())
+  updatedAt         DateTime     @updatedAt
+
+  order Order        @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  units RefundUnit[]
+
+  @@unique([orderId, externalRefundId])
+  @@index([orderId])
+}
+
+model RefundUnit {
+  id         String   @id @default(cuid())
+  refundId   String
+  esimUnitId String   @unique // Guarantees an eSIM unit can never be double-refunded
+  createdAt  DateTime @default(now())
+
+  refund   Refund   @relation(fields: [refundId], references: [id], onDelete: Cascade)
+  esimUnit EsimUnit @relation(fields: [esimUnitId], references: [id], onDelete: Restrict)
+}
+
+model WebhookEvent {
+  id          String    @id @default(cuid())
+  source      String    // "PROVIDER" | "SHOPEE_MY" | "LAZADA_MY"
+  eventId     String    // Provider eventId or deterministic payload hash
+  eventType   String    // e.g., "1", "4", "5", "ORDER_CREATED"
+  payload     Json
+  processedAt DateTime?
+  createdAt   DateTime  @default(now())
+
+  @@unique([source, eventId]) // Webhook-level idempotency guardrail
+  @@index([source, eventType])
+}

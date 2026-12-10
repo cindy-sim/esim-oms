@@ -1,0 +1,45 @@
+services:
+  db:
+    image: postgres:16-alpine
+    container_name: esim-oms-db
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgres}
+      POSTGRES_DB: ${POSTGRES_DB:-esim_oms}
+    ports:
+      - "${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-postgres} -d ${POSTGRES_DB:-esim_oms}"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: esim-oms-app
+    profiles: ["full"]
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      NODE_ENV: production
+      PORT: ${PORT:-3000}
+      DATABASE_URL: postgresql://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-postgres}@db:5433/${POSTGRES_DB:-esim_oms}?schema=public
+      ADMIN_API_KEY: ${ADMIN_API_KEY:-dev-admin-key}
+      PROVIDER_API_MODE: ${PROVIDER_API_MODE:-stub}
+      PROVIDER_WEBHOOK_SECRET: ${PROVIDER_WEBHOOK_SECRET:-dev-provider-secret}
+      SHOPEE_WEBHOOK_SECRET: ${SHOPEE_WEBHOOK_SECRET:-dev-shopee-secret}
+      LAZADA_WEBHOOK_SECRET: ${LAZADA_WEBHOOK_SECRET:-dev-lazada-secret}
+      DEFAULT_USD_TO_MYR: ${DEFAULT_USD_TO_MYR:-4.0000}
+      DEFAULT_MARKUP: ${DEFAULT_MARKUP:-1.5000}
+    ports:
+      - "${PORT:-3000}:3000"
+
+volumes:
+  pgdata:
