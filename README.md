@@ -1,132 +1,88 @@
-<p align="center">
-  <a href="http://nestjs.com/" target="blank"><img src="https://nestjs.com/img/logo-small.svg" width="120" alt="Nest Logo" /></a>
-</p>
+# eSIM Product & Order Management System
 
-[circleci-image]: https://img.shields.io/circleci/build/github/nestjs/nest/master?token=abc123def456
-[circleci-url]: https://circleci.com/gh/nestjs/nest
+Backend service for managing our 570-product eSIM catalogue across **Website**, **Lazada MY**, and **Shopee MY**, handling order fulfillment with the upstream provider, unit-level refunds, and per-order profit tracking.
 
-  <p align="center">A progressive <a href="http://nodejs.org" target="_blank">Node.js</a> framework for building efficient and scalable server-side applications.</p>
-    <p align="center">
-<a href="https://www.npmjs.com/~nestjscore" target="_blank"><img src="https://img.shields.io/npm/v/@nestjs/core.svg" alt="NPM Version" /></a>
-<a href="https://www.npmjs.com/~nestjscore" target="_blank"><img src="https://img.shields.io/npm/l/@nestjs/core.svg" alt="Package License" /></a>
-<a href="https://www.npmjs.com/~nestjscore" target="_blank"><img src="https://img.shields.io/npm/dm/@nestjs/common.svg" alt="NPM Downloads" /></a>
-<a href="https://circleci.com/gh/nestjs/nest" target="_blank"><img src="https://img.shields.io/circleci/build/github/nestjs/nest/master" alt="CircleCI" /></a>
-<a href="https://discord.gg/G7Qnnhy" target="_blank"><img src="https://img.shields.io/badge/discord-online-brightgreen.svg" alt="Discord"/></a>
-<a href="https://opencollective.com/nest#backer" target="_blank"><img src="https://opencollective.com/nest/backers/badge.svg" alt="Backers on Open Collective" /></a>
-<a href="https://opencollective.com/nest#sponsor" target="_blank"><img src="https://opencollective.com/nest/sponsors/badge.svg" alt="Sponsors on Open Collective" /></a>
-  <a href="https://paypal.me/kamilmysliwiec" target="_blank"><img src="https://img.shields.io/badge/Donate-PayPal-ff3f59.svg" alt="Donate us"/></a>
-    <a href="https://opencollective.com/nest#sponsor"  target="_blank"><img src="https://img.shields.io/badge/Support%20us-Open%20Collective-41B883.svg" alt="Support us"></a>
-  <a href="https://twitter.com/nestframework" target="_blank"><img src="https://img.shields.io/twitter/follow/nestframework.svg?style=social&label=Follow" alt="Follow us on Twitter"></a>
-</p>
-  <!--[![Backers on Open Collective](https://opencollective.com/nest/backers/badge.svg)](https://opencollective.com/nest#backer)
-  [![Sponsors on Open Collective](https://opencollective.com/nest/sponsors/badge.svg)](https://opencollective.com/nest#sponsor)-->
+Built with **NestJS (TypeScript)**, **PostgreSQL 16**, **Prisma**, and **Docker Compose**.
 
-## Description
+---
 
-[Nest](https://github.com/nestjs/nest) framework TypeScript starter repository.
+## Getting Started
 
-## Project setup
+Make sure you have **Node.js (v20/22+)** and **Docker Desktop** running.
 
 ```bash
-$ npm install
+# 1. Set up env and start Postgres
+cp .env.example .env
+docker compose up -d
+
+# 2. Install packages, run migrations, and seed the 570 products
+npm install
+npx prisma migrate dev --name init
+npx prisma db seed
+
+# 3. Print/verify the channel groupings and run tests
+npx tsx scripts/print-groupings.ts
+npm test && npm run test:e2e
 ```
 
-## Compile and run the project
-
+If you'd rather run both Postgres and the NestJS app inside Docker:
 ```bash
-# development
-$ npm run start
-
-# watch mode
-$ npm run start:dev
-
-# production mode
-$ npm run start:prod
+docker compose --profile full up --build
 ```
 
-## Run tests
+---
 
-```bash
-# unit tests
-$ npm run test
+## Why I Built It This Way
 
-# e2e tests
-$ npm run test:e2e
+* **PostgreSQL over MongoDB:** Since this system deals with money (USD→MYR conversions, refunds, profit math) and strict idempotency, a relational database made much more sense. Postgres gives us exact `Decimal` columns, multi-table ACID transactions, and unique constraints at the DB level so duplicate orders or double refunds are blocked even under race conditions.
+* **NestJS Modular Monolith:** Matches the backend stack and keeps each domain (`catalogue`, `pricing`, `orders`, `refunds`, `finance`) isolated without the overhead of microservices for v1.
+* **Webhook-first ingestion:** Faster than polling and much cleaner to test deterministically. The Shopee and Lazada clients are separated in `src/integrations/` so polling or live API calls can be plugged in later without touching core order logic.
+* **1-to-1 `EsimUnit` expansion:** Instead of just storing `quantity: 3` on an order item, we immediately create 3 separate `EsimUnit` rows. Each eSIM gets its own `idempotencyKey`, QR/LPA code, and status—which makes partial refunds (e.g., refunding 1 out of 3 eSIMs) straightforward.
+* **FX rate snapshots:** Every `Order` locks in the `usdToMyrRate` and `unitCostUsd` at purchase time. Updating the global FX rate later won't rewrite historical profit numbers.
 
-# test coverage
-$ npm run test:cov
-```
+---
 
-## Deployment
+## How the 570 Products Are Grouped
 
-When you're ready to deploy your NestJS application to production, there are some key steps you can take to ensure it runs as efficiently as possible. Check out the [deployment documentation](https://docs.nestjs.com/deployment) for more information.
+At the default pricing formula (`netPrice * 1.5 * 4.00 MYR`), all **570 products** (`CN`, `SG`, `TH`, `VN` = 102 each; `HK & MO` = 162) are grouped with **0 dropped SKUs** and **0 platform violations**:
 
-If you are looking for a cloud-based platform to deploy your NestJS application, check out [Mau](https://mau.nestjs.com), our official platform for deploying NestJS applications on AWS. Mau makes deployment straightforward and fast, requiring just a few simple steps:
+* **Website — 10 listings (570 SKUs):** 1 Daily Pass listing and 1 Data Plan listing per destination. No platform limits, so keeping it simple gives buyers the cleanest experience.
+* **Lazada MY — 11 listings (570 SKUs):** Lazada caps listings at 60 SKUs (2 tiers, no price-ratio limit). Everything fits into 1 listing per country/pack type except `HK & MO` Daily (120 SKUs covering days 1–30), which is split evenly into `1–15 Days` (60 SKUs) and `16–30 Days` (60 SKUs).
+* **Shopee MY — 41 listings (570 SKUs):** Shopee caps listings at 50 SKUs and enforces a strict `maxPrice / minPrice <= 7.0x` rule. To stay well under that ceiling, we separate Unlimited passes from 1–3GB daily passes, split `DATA_PACK` by data size (`1–5GB` and `10–50GB`), and split `DAILY_PACK` by trip length (`1–3`, `4–10`, `12–30` days; `11–20` & `21–30` for HK&MO).
+  * Every Shopee listing lands at **<= 5.87x**, leaving headroom below 7.0x so admins can tweak individual prices without immediately hitting a rejection. Any override that would cross 7.0x is blocked with `422 PRICE_RATIO_EXCEEDED`.
 
-```bash
-$ npm install -g @nestjs/mau
-$ mau deploy
-```
+One data quirk handled in the parser: `HK & MO` unlimited daily passes come with `highSpeed: "100GB"` and `-Unlimited` in `productCode` (unlike the other countries where `highSpeed` is omitted). Both patterns are normalized to `isUnlimited = true`.
 
-With Mau, you can deploy your application in just a few clicks, allowing you to focus on building features rather than managing infrastructure.
+---
 
-## Observability
+## Order Flow, Idempotency & Refunds
 
-In production applications, observability is essential for understanding how your system behaves, detecting issues early, and maintaining reliable performance.
+* **No duplicate orders:** `Order` has a unique constraint on `(channel, externalOrderId)`. Duplicate checkout calls or marketplace webhooks return the existing order without re-purchasing from the supplier.
+* **Provider webhooks (`POST /api/webhooks/provider`):** Verifies the MD5 signature per `docs/provider-api.md` (§7.5, flattening nested keys and dot-indexed arrays like `data.data.0.iccid`), logs events in `WebhookEvent(source, eventId)` to ignore duplicates, handles `eventType` `1` (QR ready), `4` (profile state), and `5` (order status), and always replies `HTTP 200 {"code":"0000","msg":"success"}`.
+* **Refunds & revocation:** Buyer refunds (MYR) and supplier credits (USD, recorded manually by an admin later) are tracked separately. Refunding specific units links them via `RefundUnit` (`esimUnitId @unique` prevents double-refunds), marks them `REVOKED`, blocks delivery, and redacts `lpaString`/`qrCodeUrl` to `null` on `GET /api/orders/:id/esims`.
+* **Profit formula:** `netChannelPayoutMyr - totalProviderCostMyr - totalBuyerRefundMyr + totalProviderCreditMyr`.
 
-[NestJS Observe](https://observe.nestjs.com) automatically instruments your NestJS application, giving you deep visibility into your system with minimal setup:
+---
 
-- **Distributed tracing:** Follow requests across services and understand how they flow through your system.
-- **Waterfall analysis:** Visualize request execution and identify slow operations, bottlenecks, and unexpected delays.
-- **Performance analysis:** Analyze application performance in real time and quickly pinpoint areas that need optimization.
-- **Metrics:** Track key application and infrastructure metrics to understand system health and performance trends.
-- **Logging:** Centralize and correlate logs with traces and other telemetry to make debugging easier.
-- **Error tracking:** Detect errors quickly and investigate their root causes with the surrounding context.
-- **SLA monitoring:** Track service-level objectives and identify when your application is approaching or exceeding defined thresholds.
-- **Alarms and alerts:** Set up alerts for critical errors, performance degradation, SLA violations, and other anomalies so your team can react quickly.
+## Main Endpoints
 
-To add it to this project, run this and approve the code it prints at [observe.nestjs.com/link](https://observe.nestjs.com/link) - signing up for free if you have no account:
+* `GET /health` — Health & DB check
+* `GET /api/listings` — List grouped listings (`?channel=&country=&packType=`)
+* `POST /api/catalogue/regroup` *(Admin `x-api-key`)* — Re-run grouping
+* `PATCH /api/config/pricing` *(Admin)* — Update global FX / markup & push changes
+* `PUT /api/variations/:id/price` *(Admin)* — Set/clear price override (checks Shopee 7x rule)
+* `POST /api/orders/website` — Create Website order
+* `GET /api/orders/:id/esims` — View eSIM units (revoked QR/LPA redacted)
+* `POST /api/webhooks/{shopee,lazada,provider}` — Marketplace & provider webhooks
+* `POST /api/orders/:id/refunds` — Create full/partial refund & revoke units
+* `PATCH /api/refunds/:id/provider-credit` *(Admin)* — Record supplier USD credit
+* `GET /api/orders/:id/profit` *(Admin)* — Per-order profit breakdown
+* `GET /api/reports/summary` *(Admin)* — Profit, volume & refund rate by channel/country
 
-```bash
-$ npx @nestjs/observe link
-```
+---
 
-It installs `@nestjs/observe`, wires it into `AppModule` and `main.ts`, and writes the app key and secret into `.env`, which every `nest start` script (`start`, `start:dev`, `start:debug`) then loads. In production, set `OBSERVE_APP_KEY` and `OBSERVE_APP_SECRET` in the environment instead.
+## Assumptions & What I'd Do Next for Production
 
-Or do it by hand:
-
-```bash
-$ npm install @nestjs/observe
-```
-
-Then follow the [setup guide](https://docs.nestjs.com/observability/sdk) - it takes a single import and an app key.
-
-The free plan needs no payment details and covers 300,000 events a month. You can also browse the [live demo](https://www.observe-demo.nestjs.com/dashboard) first - the whole dashboard over a busy service's data, with nothing to install.
-
-## Resources
-
-Check out a few resources that may come in handy when working with NestJS:
-
-- Visit the [NestJS Documentation](https://docs.nestjs.com) to learn more about the framework.
-- For questions and support, please visit our [Discord channel](https://discord.gg/G7Qnnhy).
-- To dive deeper and get more hands-on experience, check out our official video [courses](https://courses.nestjs.com/).
-- Deploy your application to AWS with the help of [NestJS Mau](https://mau.nestjs.com) in just a few clicks.
-- Auto-instrument your application with [NestJS Observe](https://observe.nestjs.com). Distributed tracing, metrics, and logging made easy. Error tracking and performance monitoring for your NestJS applications.
-- Visualize your application graph and interact with the NestJS application in real-time using [NestJS Devtools](https://devtools.nestjs.com).
-- Need help with your project (part-time to full-time)? Check out our official [enterprise support](https://enterprise.nestjs.com).
-- To stay in the loop and get updates, follow us on [X](https://x.com/nestframework) and [LinkedIn](https://linkedin.com/company/nestjs).
-- Looking for a job, or have a job to offer? Check out our official [Jobs board](https://jobs.nestjs.com).
-
-## Support
-
-Nest is an MIT-licensed open source project. It can grow thanks to the sponsors and support by the amazing backers. If you'd like to join them, please [read more here](https://docs.nestjs.com/support).
-
-## Stay in touch
-
-- Author - [Kamil Myśliwiec](https://twitter.com/kammysliwiec)
-- Website - [https://nestjs.com](https://nestjs.com/)
-- Twitter - [@nestframework](https://twitter.com/nestframework)
-
-## License
-
-Nest is [MIT licensed](https://github.com/nestjs/nest/blob/master/LICENSE).
+* **Stubbed integrations:** Shopee/Lazada price pushes, payouts, buyer delivery, and `PROVIDER_API_MODE=stub` are mocked behind injectable NestJS clients so real credentials can be wired in without rewriting service logic.
+* **Message queue for fulfillment:** In production, I'd push `EsimUnit` creation jobs to **BullMQ or Kafka** with retries and a Dead Letter Queue so supplier downtime never slows down order intake.
+* **Admin UI & deployment:** Next steps would be a **Next.js** back-office portal on top of the admin endpoints (price overrides, credit reconciliation, profit dashboard) and deploying the Docker image via **Kubernetes** + GitHub Actions CI.
