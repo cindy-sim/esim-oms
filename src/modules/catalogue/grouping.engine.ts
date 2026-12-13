@@ -347,7 +347,7 @@ export function groupProductsForChannel(
       }
     }
   } else {
-    throw new Error(`Unsupported catalogue channel: ${channel}`);
+    throw new Error(`Unsupported catalogue channel: ${String(channel)}`);
   }
 
   const missingCodes = products
